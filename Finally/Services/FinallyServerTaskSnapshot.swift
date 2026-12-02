@@ -3,7 +3,16 @@ import SwiftData
 
 extension FinallyServerTask {
     var mutation: FinallyServerTaskMutation {
-        FinallyServerTaskMutation(title: title, isCompleted: isCompleted, scheduledDay: scheduledDay.map { Calendar.current.startOfDay(for: $0) }, deadline: deadline, priority: priority, deadlineHasTime: deadlineHasTime, reminders: reminders)
+        FinallyServerTaskMutation(
+            title: title,
+            isCompleted: isCompleted,
+            scheduledDay: scheduledDay.map { Calendar.current.startOfDay(for: $0) },
+            deadline: deadline,
+            priority: priority,
+            deadlineHasTime: deadlineHasTime,
+            reminders: reminders,
+            projectID: projectID
+        )
     }
 }
 
@@ -28,6 +37,7 @@ extension FinallyServerTaskMutation {
         }
         if reminders != other.reminders { fields.insert("reminder_rules") }
         if priority != other.priority { fields.insert("priority") }
+        if let projectID, projectID != other.projectID { fields.insert("project_id") }
         return fields
     }
 
@@ -41,14 +51,36 @@ extension FinallyServerTaskMutation {
 }
 
 extension TaskItem {
-    var serverMutation: FinallyServerTaskMutation {
-        FinallyServerTaskMutation(title: title, isCompleted: status == .done, scheduledDay: scheduledDay, deadline: deadline, priority: priority, deadlineHasTime: deadlineHasTime, reminders: taskReminders)
+    func serverProjectID(defaultProjectID: Int64?) -> Int64? {
+        if let externalProjectID = project?.externalProjectID,
+           let id = Int64(externalProjectID) {
+            return id
+        }
+        return defaultProjectID
+    }
+
+    func serverMutation(defaultProjectID: Int64?) -> FinallyServerTaskMutation {
+        FinallyServerTaskMutation(
+            title: title,
+            isCompleted: status == .done,
+            scheduledDay: scheduledDay,
+            deadline: deadline,
+            priority: priority,
+            deadlineHasTime: deadlineHasTime,
+            reminders: taskReminders,
+            projectID: serverProjectID(defaultProjectID: defaultProjectID)
+        )
     }
 
     var acceptedServerMutation: FinallyServerTaskMutation? { .decode(serverSnapshotJSON) }
     var conflictingServerMutation: FinallyServerTaskMutation? { .decode(serverConflictJSON) }
 
-    func applyServerMutation(_ mutation: FinallyServerTaskMutation, fields: Set<String>) {
+    func applyServerMutation(
+        _ mutation: FinallyServerTaskMutation,
+        fields: Set<String>,
+        defaultProjectID: Int64? = nil,
+        in store: ModelContext? = nil
+    ) {
         if fields.contains("title") { title = mutation.title }
         if fields.contains("done") { status = mutation.isCompleted ? .done : .notStarted }
         if fields.contains("start_date") { scheduledDay = mutation.scheduledDay }
@@ -56,6 +88,19 @@ extension TaskItem {
         if fields.contains("deadline_has_time") { deadlineHasTime = mutation.deadlineHasTime }
         if fields.contains("reminder_rules") { taskReminders = mutation.reminders }
         if fields.contains("priority") { priority = mutation.priority }
+        if fields.contains("project_id") {
+            if let projectID = mutation.projectID, projectID == defaultProjectID {
+                project = nil
+            } else if let projectID = mutation.projectID,
+                      let store,
+                      let workspaceID = providerWorkspaceId {
+                let remoteProjectID = String(projectID)
+                let descriptor = FetchDescriptor<ProjectItem>(predicate: #Predicate<ProjectItem> { project in
+                    project.externalProjectID == remoteProjectID && project.providerWorkspaceId == workspaceID
+                })
+                project = try? store.fetch(descriptor).first
+            }
+        }
     }
 
     func saveMissingServerTaskAsDraft(in store: ModelContext) throws {
@@ -70,15 +115,24 @@ extension TaskItem {
         isDirty = true
     }
 
-    func resolveServerConflict(keepingPhoneEdits: Bool) {
+    func resolveServerConflict(
+        keepingPhoneEdits: Bool,
+        defaultProjectID: Int64? = nil,
+        in store: ModelContext? = nil
+    ) {
         guard let current = conflictingServerMutation else { return }
         let localStatus = status
         let localCompletedAt = completedAt
-        let local = serverMutation
+        let local = serverMutation(defaultProjectID: defaultProjectID)
         let fields = local.differences(from: acceptedServerMutation ?? current)
-        applyServerMutation(current, fields: ["title", "done", "start_date", "due_date", "priority", "deadline_has_time", "reminder_rules"])
+        applyServerMutation(
+            current,
+            fields: ["title", "done", "start_date", "due_date", "priority", "deadline_has_time", "reminder_rules", "project_id"],
+            defaultProjectID: defaultProjectID,
+            in: store
+        )
         if keepingPhoneEdits {
-            applyServerMutation(local, fields: fields)
+            applyServerMutation(local, fields: fields, defaultProjectID: defaultProjectID, in: store)
             if status != .done && localStatus == .inProgress { status = .inProgress }
             if status == .done && localStatus == .done { completedAt = localCompletedAt }
         }
@@ -86,6 +140,6 @@ extension TaskItem {
         serverSnapshotJSON = current.json
         serverConflictJSON = nil
         serverConflictFields = []
-        isDirty = keepingPhoneEdits && (!serverMutation.differences(from: current).isEmpty || isDeleted)
+        isDirty = keepingPhoneEdits && (!serverMutation(defaultProjectID: defaultProjectID).differences(from: current).isEmpty || isDeleted)
     }
 }

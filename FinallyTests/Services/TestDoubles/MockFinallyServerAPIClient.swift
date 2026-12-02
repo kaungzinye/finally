@@ -10,7 +10,10 @@ final class MockFinallyServerAPIClient: FinallyServerAPIClient {
     var completeError: Error?
     var updateHook: (() async -> Void)?
     private(set) var mutations: [FinallyServerTaskMutation] = []
-    var projects = [FinallyServerProject(id: 42, title: "Personal")]
+    var projects = [
+        FinallyServerProject(id: 1, title: "Inbox", isDefault: true),
+        FinallyServerProject(id: 42, title: "Personal"),
+    ]
     private(set) var loginRequests = 0
     private(set) var taskOperations: [String] = []
     var dailyFocus: [String: FinallyServerDailyFocus] = [:]
@@ -31,10 +34,11 @@ final class MockFinallyServerAPIClient: FinallyServerAPIClient {
         return projects
     }
 
-    func listTasks(projectID: Int64) async throws -> [FinallyServerTask] {
+    func listTasks() async throws -> [FinallyServerTask] {
         if let error { throw error }
+        let writableProjectIDs = Set(projects.map(\.id))
         return tasks.values
-            .filter { $0.projectID == projectID }
+            .filter { writableProjectIDs.contains($0.projectID) }
             .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
     }
 
@@ -68,9 +72,12 @@ final class MockFinallyServerAPIClient: FinallyServerAPIClient {
         if let error { throw error }
         guard let current = tasks[id] else { throw FinallyServerClientError.notFound }
         mutations.append(mutation)
-        let fields = mutation.changedFields ?? ["title", "done", "start_date", "due_date", "priority", "deadline_has_time", "reminder_rules"]
+        let fields = mutation.changedFields ?? [
+            "title", "done", "start_date", "due_date", "priority", "deadline_has_time", "reminder_rules", "project_id",
+        ]
         let task = FinallyServerTask(
-            id: current.id, projectID: current.projectID,
+            id: current.id,
+            projectID: fields.contains("project_id") ? (mutation.projectID ?? current.projectID) : current.projectID,
             title: fields.contains("title") ? mutation.title : current.title,
             isCompleted: fields.contains("done") ? mutation.isCompleted : current.isCompleted,
             scheduledDay: fields.contains("start_date") ? mutation.scheduledDay : current.scheduledDay,
@@ -110,18 +117,15 @@ final class MockFinallyServerAPIClient: FinallyServerAPIClient {
         guard tasks.removeValue(forKey: id) != nil else { throw FinallyServerClientError.notFound }
     }
 
-    static func dailyFocusKey(projectID: Int64, day: String) -> String { "\(projectID)/\(day)" }
-
-    func readDailyFocus(projectID: Int64, day: String) async throws -> FinallyServerDailyFocus? {
+    func readDailyFocus(day: String) async throws -> FinallyServerDailyFocus? {
         dailyFocusOperations.append("read")
         if let error { throw error }
-        let record = dailyFocus[Self.dailyFocusKey(projectID: projectID, day: day)]
+        let record = dailyFocus[day]
         await dailyFocusReadHook?()
         return record
     }
 
     func writeDailyFocus(
-        projectID: Int64,
         day: String,
         mutation: FinallyServerDailyFocusMutation
     ) async throws -> FinallyServerDailyFocus {
@@ -129,13 +133,12 @@ final class MockFinallyServerAPIClient: FinallyServerAPIClient {
         if let error { throw error }
         await dailyFocusWriteGate?()
         let record = FinallyServerDailyFocus(
-            projectID: projectID,
             day: day,
             picks: mutation.picks,
             isConfirmed: mutation.isConfirmed,
             focusLimit: mutation.focusLimit
         )
-        dailyFocus[Self.dailyFocusKey(projectID: projectID, day: day)] = record
+        dailyFocus[day] = record
         await dailyFocusWriteHook?()
         return record
     }

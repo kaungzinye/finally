@@ -126,12 +126,12 @@ final class DailyFocusService {
 
     @MainActor
     private func pull(into focus: DailyFocus, workspace: UserSession, store: ModelContext) async throws {
-        let (api, projectID) = try client(for: workspace)
+        let api = try client(for: workspace)
         let initialPicks = focus.picks
         let initialConfirmation = focus.isConfirmed
         let initialLimit = focus.focusLimit
         do {
-            let record = try await api.readDailyFocus(projectID: projectID, day: focus.dayKey)
+            let record = try await api.readDailyFocus(day: focus.dayKey)
             guard !focus.isDirty, focus.picks == initialPicks,
                   focus.isConfirmed == initialConfirmation, focus.focusLimit == initialLimit else { return }
             guard let record else {
@@ -175,7 +175,7 @@ final class DailyFocusService {
     /// Sends the day as it stands when the write starts, so a queued write carries the newest picks.
     @MainActor
     private func write(_ focus: DailyFocus, workspace: UserSession, store: ModelContext) async throws {
-        let (api, projectID) = try client(for: workspace)
+        let api = try client(for: workspace)
         let providers = Dictionary(
             try store.fetch(FetchDescriptor<UserSession>()).map { ($0.workspaceId, $0.providerIdentity.rawValue) },
             uniquingKeysWith: { first, _ in first }
@@ -193,7 +193,7 @@ final class DailyFocusService {
             focusLimit: focus.focusLimit
         )
         do {
-            _ = try await api.writeDailyFocus(projectID: projectID, day: focus.dayKey, mutation: mutation)
+            _ = try await api.writeDailyFocus(day: focus.dayKey, mutation: mutation)
             focus.isDirty = focus.picks != submittedPicks
                 || focus.isConfirmed != mutation.isConfirmed
                 || focus.focusLimit != mutation.focusLimit
@@ -205,10 +205,9 @@ final class DailyFocusService {
         }
     }
 
-    private func client(for workspace: UserSession) throws -> (FinallyServerAPIClient, Int64) {
+    private func client(for workspace: UserSession) throws -> FinallyServerAPIClient {
         guard let api = serverClient(workspace) else { throw FinallyServerClientError.unauthorized }
-        guard let projectID = workspace.serverProjectID else { throw FinallyServerClientError.invalidConfiguration }
-        return (api, projectID)
+        return api
     }
 
     private func localDailyFocus(for dayStart: Date, workspaceID: String, store: ModelContext) throws -> DailyFocus? {

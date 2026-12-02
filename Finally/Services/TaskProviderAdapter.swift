@@ -406,7 +406,14 @@ final class TaskProviderCoordinator {
         store: ModelContext,
         widgetStorage: WidgetStorage? = .appGroup
     ) throws {
-        task.resolveServerConflict(keepingPhoneEdits: keepingPhoneEdits)
+        let workspace = try store.fetch(FetchDescriptor<UserSession>()).first {
+            $0.workspaceId == task.providerWorkspaceId
+        }
+        task.resolveServerConflict(
+            keepingPhoneEdits: keepingPhoneEdits,
+            defaultProjectID: workspace?.serverDefaultProjectID,
+            in: store
+        )
         try store.save()
         lastError = nil
         try? WidgetPublisher.publish(store: store, storage: widgetStorage)

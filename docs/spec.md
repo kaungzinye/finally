@@ -4,7 +4,7 @@ This package defines two separate contracts:
 
 - [Product interface](product-interface.md) defines provider-independent iPhone behavior, interaction patterns, reminders, recurrence, widgets, and local persistence.
 - [Notion provider](notion-provider.md) defines Notion authentication, schema mapping, synchronization, permission handling, and provider-specific deployment infrastructure.
-- The Finally Server connection uses HTTP basic authentication over HTTPS to discover writable server projects. The selected project becomes an isolated task workspace with its own Keychain credential.
+- The Finally Server connection signs in over HTTPS. The account becomes one provider workspace with its own Keychain credential, its editable server projects sync as Finally projects, and its default server project maps to Inbox.
 
 The product interface depends on a task-provider contract. The Notion provider and Finally Server adapter implement that contract. Daily Focus, the personal agent, work sessions, and calendar publication live in GitHub issue #5 and its child issues.
 

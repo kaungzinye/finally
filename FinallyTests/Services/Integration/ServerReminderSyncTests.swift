@@ -9,7 +9,7 @@ final class ServerReminderSyncTests: XCTestCase {
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let store = ModelContext(container)
         let workspace = UserSession(workspaceId: "server", workspaceName: "Personal", providerIdentity: .finallyServer)
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
         store.insert(workspace)
         let api = MockFinallyServerAPIClient()
         let now = Date(timeIntervalSince1970: 2_000_000_000)
@@ -39,7 +39,7 @@ final class ServerReminderSyncTests: XCTestCase {
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let store = ModelContext(container)
         let workspace = UserSession(workspaceId: "server", workspaceName: "Personal", providerIdentity: .finallyServer)
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
         store.insert(workspace)
         let deadlineReminder = TaskReminder.deadline(DeadlineReminder(offset: .hourBefore))
         let exact = TaskReminder.exact(ExactReminder(at: Date(timeIntervalSince1970: 2_000_000_000.125)))
@@ -75,7 +75,7 @@ final class ServerReminderSyncTests: XCTestCase {
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let store = ModelContext(container)
         let workspace = UserSession(workspaceId: "server", workspaceName: "Personal", providerIdentity: .finallyServer)
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
         store.insert(workspace)
         let api = MockFinallyServerAPIClient()
         api.tasks["1"] = FinallyServerTask(id: "1", projectID: 42, title: "Proposal", isCompleted: false, revision: 7)
@@ -98,7 +98,7 @@ final class ServerReminderSyncTests: XCTestCase {
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let store = ModelContext(container)
         let workspace = UserSession(workspaceId: "server", workspaceName: "Personal", providerIdentity: .finallyServer)
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
         store.insert(workspace)
         let api = MockFinallyServerAPIClient()
         api.tasks["1"] = FinallyServerTask(id: "1", projectID: 42, title: "Proposal", isCompleted: false, revision: 7)
@@ -121,7 +121,7 @@ final class ServerReminderSyncTests: XCTestCase {
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let store = ModelContext(container)
         let workspace = UserSession(workspaceId: "server", workspaceName: "Personal", providerIdentity: .finallyServer)
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
         store.insert(workspace)
         let api = MockFinallyServerAPIClient()
         api.tasks["1"] = FinallyServerTask(id: "1", projectID: 42, title: "Proposal", isCompleted: false, revision: 7)

@@ -37,7 +37,7 @@ enum DailyFocusDemoFixture {
         let server = UserSession(workspaceId: serverWorkspaceID, workspaceName: "Demo Server", providerIdentity: .finallyServer)
         server.isSelected = false
         server.serverBaseURL = "https://tasks.example.com"
-        server.serverProjectID = 42
+        server.serverDefaultProjectID = 1
         context.insert(notion)
         context.insert(server)
 

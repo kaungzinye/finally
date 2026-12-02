@@ -39,8 +39,7 @@ final class DailyFocusServiceTests: XCTestCase {
         try focus.add(DailyFocusPick(providerWorkspaceID: notion.workspaceId, externalTaskID: "page-1"))
         try await service.save(focus, workspace: server, store: context)
 
-        let key = MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: DailyFocus.dayKey(for: day))
-        let stored = try XCTUnwrap(api.dailyFocus[key])
+        let stored = try XCTUnwrap(api.dailyFocus[DailyFocus.dayKey(for: day)])
         XCTAssertEqual(stored.picks, [
             FinallyServerDailyFocusPick(provider: "finally-server", workspaceID: server.workspaceId, externalTaskID: "17"),
             FinallyServerDailyFocusPick(provider: "notion", workspaceID: notion.workspaceId, externalTaskID: "page-1"),
@@ -56,8 +55,7 @@ final class DailyFocusServiceTests: XCTestCase {
         let server = makeServerWorkspace()
         context.insert(server)
         let dayKey = DailyFocus.dayKey(for: day)
-        api.dailyFocus[MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: dayKey)] = FinallyServerDailyFocus(
-            projectID: 42,
+        api.dailyFocus[dayKey] = FinallyServerDailyFocus(
             day: dayKey,
             picks: [FinallyServerDailyFocusPick(provider: "finally-server", workspaceID: server.workspaceId, externalTaskID: "17")],
             isConfirmed: true,
@@ -98,8 +96,7 @@ final class DailyFocusServiceTests: XCTestCase {
 
         XCTAssertFalse(recovered.isDirty)
         XCTAssertNil(service.lastError)
-        let key = MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: DailyFocus.dayKey(for: day))
-        XCTAssertEqual(api.dailyFocus[key]?.picks.map(\.externalTaskID), ["17"])
+        XCTAssertEqual(api.dailyFocus[DailyFocus.dayKey(for: day)]?.picks.map(\.externalTaskID), ["17"])
     }
 
     func testPromptedServerWriteLoadsUnconfirmedAndConfirmationUpdatesTheSameDay() async throws {
@@ -114,7 +111,7 @@ final class DailyFocusServiceTests: XCTestCase {
         context.insert(task)
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: day)!
         let dayKey = DailyFocus.dayKey(for: tomorrow)
-        _ = try await api.writeDailyFocus(projectID: 42, day: dayKey, mutation: FinallyServerDailyFocusMutation(
+        _ = try await api.writeDailyFocus(day: dayKey, mutation: FinallyServerDailyFocusMutation(
             picks: [FinallyServerDailyFocusPick(provider: "finally-server", workspaceID: server.workspaceId, externalTaskID: "17")],
             isConfirmed: false, focusLimit: 3
         ))
@@ -129,7 +126,7 @@ final class DailyFocusServiceTests: XCTestCase {
 
         XCTAssertEqual(focus.persistentModelID, identity)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyFocus>()), 1)
-        let stored = try XCTUnwrap(api.dailyFocus[MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: dayKey)])
+        let stored = try XCTUnwrap(api.dailyFocus[dayKey])
         XCTAssertTrue(stored.isConfirmed)
         XCTAssertEqual(stored.picks.map(\.externalTaskID), ["17"])
         XCTAssertEqual(task.scheduledDay, day)
@@ -171,23 +168,26 @@ final class DailyFocusServiceTests: XCTestCase {
         XCTAssertFalse(source.isDirty)
         XCTAssertFalse(target.isDirty)
         XCTAssertNil(service.lastError)
-        XCTAssertEqual(api.dailyFocus[MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: source.dayKey)]?.picks, [])
-        XCTAssertEqual(api.dailyFocus[MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: target.dayKey)]?.picks.map(\.externalTaskID), ["17"])
+        XCTAssertEqual(api.dailyFocus[source.dayKey]?.picks, [])
+        XCTAssertEqual(api.dailyFocus[target.dayKey]?.picks.map(\.externalTaskID), ["17"])
     }
 
     func testWorkspaceSwitchKeepsFocusRecordsAndRetriesSeparate() async throws {
-        let api = MockFinallyServerAPIClient()
+        let firstAPI = MockFinallyServerAPIClient()
+        let secondAPI = MockFinallyServerAPIClient()
         let context = try makeInMemoryContext()
         let server = makeServerWorkspace()
         let notion = makeNotionWorkspace()
         notion.isSelected = false
         context.insert(server)
         context.insert(notion)
-        let service = DailyFocusService(serverClient: { _ in api })
+        let service = DailyFocusService(serverClient: { workspace in
+            workspace.workspaceId == server.workspaceId ? firstAPI : secondAPI
+        })
         let serverFocus = try await service.dailyFocus(for: day, workspace: server, store: context)
         let pick = DailyFocusPick(providerWorkspaceID: server.workspaceId, externalTaskID: "17")
         try serverFocus.add(pick)
-        api.error = FinallyServerClientError.serverUnavailable
+        firstAPI.error = FinallyServerClientError.serverUnavailable
         do {
             try await service.save(serverFocus, workspace: server, store: context)
             XCTFail("Expected a server failure")
@@ -199,18 +199,17 @@ final class DailyFocusServiceTests: XCTestCase {
         server.isSelected = false
         let second = makeServerWorkspace()
         second.workspaceId = "second-server-workspace"
-        second.serverProjectID = 99
         context.insert(second)
-        api.error = nil
+        firstAPI.error = nil
         await service.retryPendingChanges(store: context)
         XCTAssertTrue(serverFocus.isDirty)
-        XCTAssertNil(api.dailyFocus[MockFinallyServerAPIClient.dailyFocusKey(projectID: 99, day: serverFocus.dayKey)])
+        XCTAssertNil(secondAPI.dailyFocus[serverFocus.dayKey])
 
         second.isSelected = false
         server.isSelected = true
         await service.retryPendingChanges(store: context)
         XCTAssertFalse(serverFocus.isDirty)
-        XCTAssertEqual(api.dailyFocus[MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: serverFocus.dayKey)]?.picks.map(\.externalTaskID), ["17"])
+        XCTAssertEqual(firstAPI.dailyFocus[serverFocus.dayKey]?.picks.map(\.externalTaskID), ["17"])
         XCTAssertTrue(phoneFocus.picks.isEmpty)
     }
 
@@ -236,7 +235,7 @@ final class DailyFocusServiceTests: XCTestCase {
         XCTAssertTrue(focus.isDirty)
         api.dailyFocusReadHook = nil
         await service.retryPendingChanges(store: context)
-        XCTAssertEqual(api.dailyFocus[MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: focus.dayKey)]?.picks, [])
+        XCTAssertEqual(api.dailyFocus[focus.dayKey]?.picks, [])
     }
 
     func testServerWriteKeepsEditsMadeDuringTheRequestDirty() async throws {
@@ -261,7 +260,7 @@ final class DailyFocusServiceTests: XCTestCase {
         api.dailyFocusWriteHook = nil
         await service.retryPendingChanges(store: context)
         XCTAssertFalse(focus.isDirty)
-        XCTAssertEqual(api.dailyFocus[MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: focus.dayKey)]?.picks, [])
+        XCTAssertEqual(api.dailyFocus[focus.dayKey]?.picks, [])
     }
 
     func testRetryWaitsForTheTodaySaveSoTheServerKeepsTheNewerPicks() async throws {
@@ -285,8 +284,7 @@ final class DailyFocusServiceTests: XCTestCase {
         try await todaySave.value
         await retry.value
 
-        let key = MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: focus.dayKey)
-        XCTAssertEqual(api.dailyFocus[key]?.picks.map(\.externalTaskID), ["17", "18"])
+        XCTAssertEqual(api.dailyFocus[focus.dayKey]?.picks.map(\.externalTaskID), ["17", "18"])
         XCTAssertFalse(focus.isDirty)
     }
 
@@ -296,8 +294,8 @@ final class DailyFocusServiceTests: XCTestCase {
         let server = makeServerWorkspace()
         context.insert(server)
         let dayKey = DailyFocus.dayKey(for: day)
-        api.dailyFocus[MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: dayKey)] = FinallyServerDailyFocus(
-            projectID: 42, day: dayKey,
+        api.dailyFocus[dayKey] = FinallyServerDailyFocus(
+            day: dayKey,
             picks: [FinallyServerDailyFocusPick(provider: "finally-server", workspaceID: server.workspaceId, externalTaskID: "17")],
             isConfirmed: true, focusLimit: 3
         )
@@ -325,9 +323,9 @@ final class DailyFocusServiceTests: XCTestCase {
         let server = makeServerWorkspace()
         context.insert(server)
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: day)!
-        let key = MockFinallyServerAPIClient.dailyFocusKey(projectID: 42, day: DailyFocus.dayKey(for: tomorrow))
+        let key = DailyFocus.dayKey(for: tomorrow)
         api.dailyFocus[key] = FinallyServerDailyFocus(
-            projectID: 42, day: DailyFocus.dayKey(for: tomorrow),
+            day: key,
             picks: [FinallyServerDailyFocusPick(provider: "finally-server", workspaceID: server.workspaceId, externalTaskID: "existing")],
             isConfirmed: true, focusLimit: 1
         )
@@ -359,7 +357,7 @@ final class DailyFocusServiceTests: XCTestCase {
             providerIdentity: .finallyServer
         )
         server.serverBaseURL = "https://tasks.example.com"
-        server.serverProjectID = 42
+        server.serverDefaultProjectID = 1
         return server
     }
 

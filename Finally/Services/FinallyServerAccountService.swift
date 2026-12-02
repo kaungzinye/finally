@@ -45,52 +45,43 @@ final class FinallyServerAccountService {
         self.credentials = credentials
     }
 
-    func authenticate(
+    func connect(
+        name: String = "Finally Server",
         baseURL: URL,
         username: String,
-        password: String
-    ) async throws -> FinallyServerAuthenticatedAccount {
+        password: String,
+        store: ModelContext
+    ) async throws -> UserSession {
         guard baseURL.scheme?.lowercased() == "https",
-              baseURL.host != nil else {
+              baseURL.host != nil,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw FinallyServerClientError.invalidConfiguration
         }
         let token = try await api.login(username: username, password: password)
         let projects = try await authenticatedAPI(token).listProjects()
-        return FinallyServerAuthenticatedAccount(token: token, projects: projects)
-    }
+        try Task.checkCancellation()
 
-    func connect(
-        name: String,
-        baseURL: URL,
-        project: FinallyServerProject,
-        account: FinallyServerAuthenticatedAccount,
-        store: ModelContext
-    ) throws -> UserSession {
-        guard baseURL.scheme?.lowercased() == "https",
-              baseURL.host != nil,
-              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              account.projects.contains(project) else {
-            throw FinallyServerClientError.invalidConfiguration
-        }
         let workspace = UserSession(
             workspaceId: UUID().uuidString,
             workspaceName: name,
             providerIdentity: .finallyServer
         )
         workspace.serverBaseURL = baseURL.absoluteString
-        workspace.serverProjectID = project.id
+        workspace.serverDefaultProjectID = projects.first(where: \.isDefault)?.id
 
         let sessions = try store.fetch(FetchDescriptor<UserSession>())
-        try credentials.saveToken(account.token, workspaceID: workspace.workspaceId)
+        try credentials.saveToken(token, workspaceID: workspace.workspaceId)
         sessions.forEach { $0.isSelected = false }
         workspace.isSelected = true
         store.insert(workspace)
-        let localProject = ProjectItem(
-            externalProjectID: String(project.id),
-            title: project.title
-        )
-        localProject.providerWorkspaceId = workspace.workspaceId
-        store.insert(localProject)
+        for project in projects where !project.isDefault {
+            let localProject = ProjectItem(
+                externalProjectID: String(project.id),
+                title: project.title
+            )
+            localProject.providerWorkspaceId = workspace.workspaceId
+            store.insert(localProject)
+        }
         try store.save()
         return workspace
     }
@@ -125,9 +116,4 @@ final class FinallyServerAccountService {
         try store.save()
         credentials.deleteToken(workspaceID: workspaceID)
     }
-}
-
-struct FinallyServerAuthenticatedAccount: Sendable {
-    fileprivate let token: String
-    let projects: [FinallyServerProject]
 }

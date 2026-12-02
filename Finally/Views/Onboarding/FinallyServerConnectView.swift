@@ -10,8 +10,6 @@ struct FinallyServerConnectView: View {
     @State private var address = ""
     @State private var username = ""
     @State private var password = ""
-    @State private var authenticatedAccount: FinallyServerAuthenticatedAccount?
-    @State private var selectedProject: FinallyServerProject?
     @State private var isWorking = false
     @State private var errorMessage: String?
     @State private var connectionTask: Task<Void, Never>?
@@ -26,25 +24,9 @@ struct FinallyServerConnectView: View {
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .accessibilityIdentifier("server-address")
-                        .disabled(isWorking || authenticatedAccount != nil)
+                        .disabled(isWorking)
                 } header: {
                     SectionLabel("Server")
-                }
-
-                // An account that edits more than one server project chooses which one this
-                // workspace holds. An account with one connects to it straight away.
-                if let account = authenticatedAccount {
-                    Section {
-                        ForEach(account.projects) { project in
-                            CheckRow(isSelected: selectedProject == project, action: { selectedProject = project }) {
-                                Text(project.title)
-                            }
-                            .disabled(isWorking)
-                        }
-                    } header: {
-                        SectionLabel("Server project")
-                    }
-                    .accessibilityIdentifier("server-workspace-picker")
                 }
 
                 Section {
@@ -53,25 +35,14 @@ struct FinallyServerConnectView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("server-username")
-                        .disabled(isWorking || authenticatedAccount != nil)
+                        .disabled(isWorking)
                     SecureField("Password", text: $password)
                         .textContentType(.password)
                         .accessibilityIdentifier("server-password")
                         .focused($passwordIsFocused)
                         .submitLabel(.done)
                         .onSubmit { passwordIsFocused = false }
-                        .disabled(isWorking || authenticatedAccount != nil)
-
-                    if authenticatedAccount != nil {
-                        Button("Use a different account") {
-                            authenticatedAccount = nil
-                            selectedProject = nil
-                            password = ""
-                            errorMessage = nil
-                        }
-                        .foregroundStyle(Palette.ink)
                         .disabled(isWorking)
-                    }
                 } header: {
                     SectionLabel("Account")
                 }
@@ -87,11 +58,11 @@ struct FinallyServerConnectView: View {
             }
 
             Section {
-                Button(action: primaryAction) {
+                Button(action: connect) {
                     primaryLabel
                 }
                 .buttonStyle(.ink)
-                .disabled(!canContinue || isWorking)
+                .disabled(!canConnect || isWorking)
                 .accessibilityIdentifier("server-connect-action")
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
@@ -122,13 +93,10 @@ struct FinallyServerConnectView: View {
         }
     }
 
-    private var canContinue: Bool {
-        if authenticatedAccount == nil {
-            return validatedURL != nil
-                && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !password.isEmpty
-        }
-        return selectedProject != nil
+    private var canConnect: Bool {
+        validatedURL != nil
+            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !password.isEmpty
     }
 
     private var validatedURL: URL? {
@@ -142,68 +110,30 @@ struct FinallyServerConnectView: View {
         return url
     }
 
-    private func primaryAction() {
-        if authenticatedAccount == nil {
-            authenticate()
-        } else {
-            saveConnection()
-        }
-    }
-
-    private func authenticate() {
+    private func connect() {
         guard let url = validatedURL else { return }
         isWorking = true
         errorMessage = nil
         connectionTask?.cancel()
         connectionTask = Task {
             do {
-                let account = try await accountService(for: url).authenticate(
+                _ = try await accountService(for: url).connect(
+                    name: "Finally Server",
                     baseURL: url,
                     username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-                    password: password
+                    password: password,
+                    store: modelContext
                 )
                 guard !Task.isCancelled else { return }
-                guard !account.projects.isEmpty else {
-                    errorMessage = "This account has no server projects you can edit."
-                    isWorking = false
-                    return
-                }
-                authenticatedAccount = account
-                if account.projects.count == 1 {
-                    selectedProject = account.projects[0]
-                    saveConnection()
-                } else {
-                    isWorking = false
-                }
+                isWorking = false
+                onConnected()
+                dismiss()
             } catch is CancellationError {
                 isWorking = false
             } catch {
                 errorMessage = error.localizedDescription
                 isWorking = false
             }
-        }
-    }
-
-    private func saveConnection() {
-        guard let url = validatedURL,
-              let account = authenticatedAccount,
-              let selectedProject else { return }
-        isWorking = true
-        errorMessage = nil
-        do {
-            _ = try accountService(for: url).connect(
-                name: "Finally Server",
-                baseURL: url,
-                project: selectedProject,
-                account: account,
-                store: modelContext
-            )
-            isWorking = false
-            onConnected()
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
-            isWorking = false
         }
     }
 

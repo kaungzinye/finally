@@ -71,7 +71,7 @@ struct ProviderConnectView: View {
                         } label: {
                             providerLabel(
                                 "Finally Server",
-                                detail: "Sign in to your server and choose a workspace.",
+                                detail: "Sign in to your Finally Server account.",
                                 symbol: "server.rack"
                             )
                         }

@@ -18,4 +18,11 @@ final class FinallyServerTaskSnapshotTests: XCTestCase {
 
         XCTAssertEqual(phone.differences(from: accepted), ["title"])
     }
+
+    func testDifferences_ProjectChangeSendsProjectID() {
+        let accepted = FinallyServerTaskMutation(title: "Proposal", projectID: 1)
+        let moved = FinallyServerTaskMutation(title: "Proposal", projectID: 42)
+
+        XCTAssertEqual(moved.differences(from: accepted), ["project_id"])
+    }
 }

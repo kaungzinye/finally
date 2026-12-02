@@ -17,27 +17,21 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         context.insert(notion)
 
         let accounts = FinallyServerAccountService(api: api, credentials: credentials)
-        let authenticated = try await accounts.authenticate(
-            baseURL: URL(string: "https://tasks.example.com")!,
-            username: "kaung",
-            password: "secret"
-        )
-        let server = try accounts.connect(
+        let server = try await accounts.connect(
             name: "Personal Server",
             baseURL: URL(string: "https://tasks.example.com")!,
-            project: try XCTUnwrap(authenticated.projects.first),
-            account: authenticated,
+            username: "kaung",
+            password: "secret",
             store: context
         )
 
         XCTAssertEqual(server.providerIdentity, .finallyServer)
         XCTAssertEqual(server.serverBaseURL, "https://tasks.example.com")
-        XCTAssertEqual(server.serverProjectID, 42)
+        XCTAssertEqual(server.serverDefaultProjectID, 1)
         XCTAssertEqual(credentials.token(workspaceID: server.workspaceId), "server-token")
         XCTAssertNil(credentials.token(workspaceID: notion.workspaceId))
         XCTAssertTrue(server.isSelected)
         XCTAssertFalse(notion.isSelected)
-        XCTAssertEqual(authenticated.projects, [FinallyServerProject(id: 42, title: "Personal")])
         let storedProjects = try context.fetch(FetchDescriptor<ProjectItem>())
         XCTAssertEqual(storedProjects.map(\.title), ["Personal"])
         XCTAssertEqual(storedProjects.map(\.providerWorkspaceId), [server.workspaceId])
@@ -53,12 +47,17 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         context.insert(notion)
         try context.save()
         let service = FinallyServerAccountService(api: api, credentials: credentials)
-        let account = try await service.authenticate(baseURL: URL(string: "https://tasks.example.com")!, username: "demo", password: "demo")
 
-        XCTAssertThrowsError(try service.connect(
-            name: "Server", baseURL: URL(string: "https://tasks.example.com")!,
-            project: try XCTUnwrap(account.projects.first), account: account, store: context
-        ))
+        do {
+            _ = try await service.connect(
+                name: "Server",
+                baseURL: URL(string: "https://tasks.example.com")!,
+                username: "demo",
+                password: "demo",
+                store: context
+            )
+            XCTFail("Expected credential save failure")
+        } catch FinallyServerClientError.unauthorized {}
 
         XCTAssertTrue(notion.isSelected)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<UserSession>()), 1)
@@ -74,16 +73,11 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         context.insert(notion)
         try credentials.saveToken("notion-token", workspaceID: notion.workspaceId)
         let accounts = FinallyServerAccountService(api: api, credentials: credentials)
-        let authenticated = try await accounts.authenticate(
-            baseURL: URL(string: "https://tasks.example.com")!,
-            username: "kaung",
-            password: "secret"
-        )
-        let server = try accounts.connect(
+        let server = try await accounts.connect(
             name: "Personal Server",
             baseURL: URL(string: "https://tasks.example.com")!,
-            project: try XCTUnwrap(authenticated.projects.first),
-            account: authenticated,
+            username: "kaung",
+            password: "secret",
             store: context
         )
         let notionTask = TaskItem(externalTaskID: "notion-task", title: "Shared task")
@@ -121,10 +115,11 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         let accounts = FinallyServerAccountService(api: api, credentials: credentials)
 
         do {
-            _ = try await accounts.authenticate(
+            _ = try await accounts.connect(
                 baseURL: URL(string: "https://tasks.example.com")!,
                 username: "kaung",
-                password: "wrong"
+                password: "wrong",
+                store: context
             )
             XCTFail("Expected authentication failure")
         } catch FinallyServerClientError.unauthorized {
@@ -135,13 +130,15 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
 
     func testInsecureServerAddressIsRejectedBeforeCredentialsAreSent() async throws {
         let api = MockFinallyServerAPIClient()
+        let context = try makeInMemoryContext()
         let accounts = FinallyServerAccountService(api: api, credentials: InMemoryCredentialStore())
 
         do {
-            _ = try await accounts.authenticate(
+            _ = try await accounts.connect(
                 baseURL: URL(string: "http://tasks.example.com")!,
                 username: "kaung",
-                password: "secret"
+                password: "secret",
+                store: context
             )
             XCTFail("Expected insecure transport rejection")
         } catch FinallyServerClientError.invalidConfiguration {
@@ -234,10 +231,10 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
             providerIdentity: .finallyServer
         )
         server.serverBaseURL = "https://tasks.example.com"
-        server.serverProjectID = 42
+        server.serverDefaultProjectID = 1
 
         XCTAssertNotNil(server.providerConfigurationData)
-        XCTAssertEqual(server.finallyServerConfiguration.projectID, 42)
+        XCTAssertEqual(server.finallyServerConfiguration.defaultProjectID, 1)
         XCTAssertTrue(server.tasksDatabaseId.isEmpty)
     }
 
@@ -292,9 +289,10 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         try await adapter.synchronize(.push, workspace: workspace, store: context)
         XCTAssertFalse(api.tasks["1"]?.isCompleted == true)
 
-        api.tasks["1"] = FinallyServerTask(id: "1", projectID: 42, title: "Remote title", isCompleted: false)
+        api.tasks["1"] = FinallyServerTask(id: "1", projectID: 1, title: "Remote title", isCompleted: false)
         try await adapter.synchronize(.incremental, workspace: workspace, store: context)
         XCTAssertEqual(task.title, "Remote title")
+        XCTAssertNil(task.project)
 
         task.isDeleted = true
         task.isDirty = true
@@ -324,7 +322,7 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         XCTAssertFalse(task.isDirty)
     }
 
-    func testFinallyServerLaunchDiscoversRemoteTasksInSelectedProject() async throws {
+    func testFinallyServerLaunchDiscoversRemoteTasksAcrossProjectsAndInbox() async throws {
         let api = MockFinallyServerAPIClient()
         api.tasks["77"] = FinallyServerTask(
             id: "77",
@@ -332,25 +330,30 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
             title: "Found on server",
             isCompleted: false
         )
+        api.tasks["78"] = FinallyServerTask(
+            id: "78",
+            projectID: 1,
+            title: "In server Inbox",
+            isCompleted: false
+        )
         let context = try makeInMemoryContext()
         let workspace = makeServerWorkspace()
-        let project = ProjectItem(externalProjectID: "42", title: "Personal")
-        project.providerWorkspaceId = workspace.workspaceId
         context.insert(workspace)
-        context.insert(project)
 
         try await FinallyServerTaskProviderAdapter(api: api)
             .synchronize(.launch, workspace: workspace, store: context)
 
         let tasks = try context.fetch(FetchDescriptor<TaskItem>())
-        let task = try XCTUnwrap(tasks.first)
-        XCTAssertEqual(tasks.count, 1)
-        XCTAssertEqual(task.externalTaskID, "77")
-        XCTAssertEqual(task.providerWorkspaceId, workspace.workspaceId)
-        XCTAssertEqual(task.title, "Found on server")
-        XCTAssertEqual(task.project?.externalProjectID, "42")
-        XCTAssertFalse(task.isDirty)
-        XCTAssertNotNil(task.lastSyncedAt)
+            .sorted { $0.externalTaskID < $1.externalTaskID }
+        XCTAssertEqual(tasks.count, 2)
+        XCTAssertEqual(tasks[0].externalTaskID, "77")
+        XCTAssertEqual(tasks[0].providerWorkspaceId, workspace.workspaceId)
+        XCTAssertEqual(tasks[0].title, "Found on server")
+        XCTAssertEqual(tasks[0].project?.externalProjectID, "42")
+        XCTAssertFalse(tasks[0].isDirty)
+        XCTAssertNotNil(tasks[0].lastSyncedAt)
+        XCTAssertEqual(tasks[1].externalTaskID, "78")
+        XCTAssertNil(tasks[1].project)
     }
 
     func testFinallyServerDiscoveryPreservesDirtyTaskAndOtherWorkspaceIdentity() async throws {
@@ -445,13 +448,13 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
 
     func testDirtyCompletedTaskPushesEditedTitleBeforeCompletion() async throws {
         let api = MockFinallyServerAPIClient()
-        api.tasks["1"] = FinallyServerTask(id: "1", projectID: 42, title: "Old title", isCompleted: false)
+        api.tasks["1"] = FinallyServerTask(id: "1", projectID: 1, title: "Old title", isCompleted: false)
         let context = try makeInMemoryContext()
         let workspace = makeServerWorkspace()
         let task = TaskItem(externalTaskID: "1", title: "Edited title")
         task.providerWorkspaceId = workspace.workspaceId
         task.lastSyncedAt = Date()
-        task.serverSnapshotJSON = FinallyServerTaskMutation(title: "Old title").json
+        task.serverSnapshotJSON = FinallyServerTaskMutation(title: "Old title", projectID: 1).json
         task.status = .done
         task.isDirty = true
         context.insert(workspace)
@@ -470,7 +473,7 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
 
     func testDirtyCompletedTaskKeepsLocalStateWhenEditFails() async throws {
         let api = MockFinallyServerAPIClient()
-        api.tasks["1"] = FinallyServerTask(id: "1", projectID: 42, title: "Old title", isCompleted: false)
+        api.tasks["1"] = FinallyServerTask(id: "1", projectID: 1, title: "Old title", isCompleted: false)
         api.updateError = FinallyServerClientError.serverUnavailable
         let (context, workspace, task) = try makeDirtyCompletedTask()
 
@@ -501,7 +504,7 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
                 body = #"{"token":"jwt-token"}"#
                 status = 200
             case ("GET", "/api/v2/finally/projects"):
-                body = #"[{"id":42,"title":"Personal"}]"#
+                body = #"[{"id":1,"title":"Inbox","is_default":true},{"id":42,"title":"Personal","is_default":false}]"#
                 status = 200
             case ("POST", "/api/v2/finally/projects/42/tasks"):
                 body = #"{"id":1,"project_id":42,"title":"Plan tomorrow","revision":0,"deadline_has_time":false,"reminder_rules":[],"done":false}"#
@@ -518,6 +521,12 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
             case ("DELETE", "/api/v2/finally/tasks/1"):
                 body = ""
                 status = 204
+            case ("PUT", "/api/v2/finally/daily-focus/2026-09-06"):
+                body = #"{"day":"2026-09-06","picks":[],"confirmed":true,"focus_limit":3}"#
+                status = 200
+            case ("GET", "/api/v2/finally/daily-focus/2026-09-06"):
+                body = #"{"day":"2026-09-06","picks":[],"confirmed":true,"focus_limit":3}"#
+                status = 200
             default:
                 throw URLError(.unsupportedURL)
             }
@@ -537,9 +546,18 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         _ = try await client.updateTask(id: created.id, title: "Plan focused tomorrow", isCompleted: false, revision: created.revision)
         _ = try await client.completeTask(id: created.id, revision: created.revision)
         try await client.deleteTask(id: created.id, revision: created.revision)
+        _ = try await client.writeDailyFocus(
+            day: "2026-09-06",
+            mutation: FinallyServerDailyFocusMutation(picks: [], isConfirmed: true, focusLimit: 3)
+        )
+        let focus = try await client.readDailyFocus(day: "2026-09-06")
 
         XCTAssertEqual(token, "jwt-token")
-        XCTAssertEqual(projects, [FinallyServerProject(id: 42, title: "Personal")])
+        XCTAssertEqual(projects, [
+            FinallyServerProject(id: 1, title: "Inbox", isDefault: true),
+            FinallyServerProject(id: 42, title: "Personal", isDefault: false),
+        ])
+        XCTAssertEqual(focus?.day, "2026-09-06")
         XCTAssertEqual(requests.map { $0.url?.path }, [
             "/api/v2/finally/login",
             "/api/v2/finally/projects",
@@ -548,6 +566,8 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
             "/api/v2/finally/tasks/1",
             "/api/v2/finally/tasks/1/complete",
             "/api/v2/finally/tasks/1",
+            "/api/v2/finally/daily-focus/2026-09-06",
+            "/api/v2/finally/daily-focus/2026-09-06",
         ])
         XCTAssertNil(requests[0].value(forHTTPHeaderField: "Authorization"))
         XCTAssertTrue(requests.dropFirst().allSatisfy {
@@ -561,13 +581,13 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         let session = URLSession(configuration: configuration)
         var requestedPages: [String?] = []
         MockURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/api/v2/finally/projects/42/tasks")
+            XCTAssertEqual(request.url?.path, "/api/v2/finally/tasks")
             let page = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "page" })?.value
             requestedPages.append(page)
             let body: String
             if page == "1" {
-                body = #"{"items":[{"id":1,"project_id":42,"title":"First","revision":0,"deadline_has_time":false,"reminder_rules":[],"done":false}],"total":2,"page":1,"per_page":1,"total_pages":2}"#
+                body = #"{"items":[{"id":1,"project_id":1,"title":"First","revision":0,"deadline_has_time":false,"reminder_rules":[],"done":false}],"total":2,"page":1,"per_page":1,"total_pages":2}"#
             } else {
                 body = #"{"items":[{"id":2,"project_id":42,"title":"Second","revision":0,"deadline_has_time":false,"reminder_rules":[],"done":true}],"total":2,"page":2,"per_page":1,"total_pages":2}"#
             }
@@ -582,10 +602,11 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
             session: session
         )
 
-        let tasks = try await client.listTasks(projectID: 42)
+        let tasks = try await client.listTasks()
 
         XCTAssertEqual(requestedPages, ["1", "2"])
         XCTAssertEqual(tasks.map(\.id), ["1", "2"])
+        XCTAssertEqual(tasks.map(\.projectID), [1, 42])
         XCTAssertEqual(tasks.map(\.title), ["First", "Second"])
     }
 
@@ -745,7 +766,7 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         } catch FinallyServerClientError.forbidden {
             XCTAssertEqual(
                 FinallyServerClientError.forbidden.localizedDescription,
-                "This account cannot edit the selected Finally Server project."
+                "This account does not have permission to edit this on Finally Server."
             )
         }
     }
@@ -757,7 +778,7 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
             providerIdentity: .finallyServer
         )
         workspace.serverBaseURL = "https://tasks.example.com"
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
         return workspace
     }
 
@@ -767,7 +788,7 @@ final class FinallyServerConnectionIntegrationTests: XCTestCase {
         let task = TaskItem(externalTaskID: "1", title: "Edited title")
         task.providerWorkspaceId = workspace.workspaceId
         task.lastSyncedAt = Date()
-        task.serverSnapshotJSON = FinallyServerTaskMutation(title: "Old title").json
+        task.serverSnapshotJSON = FinallyServerTaskMutation(title: "Old title", projectID: 1).json
         task.status = .done
         task.isDirty = true
         context.insert(workspace)

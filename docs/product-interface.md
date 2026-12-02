@@ -40,7 +40,7 @@ Finally presents one provider-independent task experience backed by a local Swif
 26. As a user, I want widget actions to open the relevant task or capture flow, so that the widget provides a useful entry point.
 27. As a user, I want notification taps to open the relevant task, so that I can act immediately.
 28. As a user, I want clear provider and permission errors, so that failures identify an actionable next step.
-29. As a user, I want to discover the writable Finally Server projects available to my account, so that I select a real workspace instead of entering an internal identifier.
+29. As a user, I want signing in to my Finally Server account to connect it as one workspace with my editable projects and Inbox ready to use, so that I start working without picking a project or entering an internal identifier.
 30. As a user, I want switching or removing a workspace to leave every other workspace untouched, so that provider data never appears in the wrong context.
 31. As a user, I want to confirm a Daily Focus the personal agent proposed, and to have my own picks count as confirmed, so that the day starts from a plan I chose.
 31a. As a user, I want picking a task into Daily Focus to schedule it for today, so that every pick is part of Today.
@@ -63,7 +63,7 @@ Finally presents one provider-independent task experience backed by a local Swif
 - Every canonical task field has a reader. A field that no view, sort, notification, provider, or agent reads stays out of the model until something needs it.
 - Provider adapters map canonical tasks to remote systems. Provider identifiers, authentication sessions, schema mappings, and synchronization cursors remain outside provider-independent views and models.
 - `TaskItem.externalTaskID` identifies a task inside its provider workspace. `providerWorkspaceId` scopes tasks and projects to the selected session.
-- Finally Server credentials travel only over HTTPS. Authentication discovers writable projects, and connection requires an explicit project selection from that response.
+- Finally Server credentials travel only over HTTPS. Signing in connects the account as one provider workspace. Editable server projects sync as Finally projects, and the account's default server project maps to Inbox.
 - Inbox, Today, Upcoming, Search, Tasks, Board, pickers, and inline suggestions read only the selected workspace.
 - Removing a workspace deletes its local tasks, projects, session metadata, and Keychain credential while preserving other workspaces.
 - The local cache retains dirty edits and provider revision metadata required for safe synchronization.
