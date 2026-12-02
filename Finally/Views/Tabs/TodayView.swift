@@ -55,8 +55,10 @@ struct TodayView: View {
         NavigationStack {
             Group {
                 if usesUIKitList {
+                    // The list runs under the status bar like the SwiftUI list, and the
+                    // collection view insets its content past it.
                     TodayList(content: uikitContent(otherTasks), actions: uikitActions)
-                        .ignoresSafeArea(edges: .bottom)
+                        .ignoresSafeArea()
                 } else {
                     swiftUIList(otherTasks)
                 }

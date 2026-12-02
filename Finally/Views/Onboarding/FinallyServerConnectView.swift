@@ -7,7 +7,6 @@ struct FinallyServerConnectView: View {
     @Environment(\.modelContext) private var modelContext
 
     @FocusState private var passwordIsFocused: Bool
-    @State private var name = "Finally Server"
     @State private var address = ""
     @State private var username = ""
     @State private var password = ""
@@ -21,10 +20,6 @@ struct FinallyServerConnectView: View {
         Form {
             Group {
                 Section {
-                    TextField("Workspace name", text: $name)
-                        .textContentType(.organizationName)
-                        .accessibilityIdentifier("server-workspace-name")
-                        .disabled(isWorking)
                     TextField("https://tasks.example.com", text: $address)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
@@ -36,6 +31,8 @@ struct FinallyServerConnectView: View {
                     SectionLabel("Server")
                 }
 
+                // An account that edits more than one server project chooses which one this
+                // workspace holds. An account with one connects to it straight away.
                 if let account = authenticatedAccount {
                     Section {
                         ForEach(account.projects) { project in
@@ -45,7 +42,7 @@ struct FinallyServerConnectView: View {
                             .disabled(isWorking)
                         }
                     } header: {
-                        SectionLabel("Workspace")
+                        SectionLabel("Server project")
                     }
                     .accessibilityIdentifier("server-workspace-picker")
                 }
@@ -110,11 +107,6 @@ struct FinallyServerConnectView: View {
             connectionTask?.cancel()
             isWorking = false
         }
-        .onChange(of: selectedProject) { _, project in
-            if name == "Finally Server", let project {
-                name = project.title
-            }
-        }
     }
 
     @ViewBuilder
@@ -123,10 +115,10 @@ struct FinallyServerConnectView: View {
             HStack {
                 ProgressView()
                     .tint(Palette.onInk)
-                Text(authenticatedAccount == nil ? "Finding workspaces…" : "Connecting…")
+                Text("Connecting…")
             }
         } else {
-            Text(authenticatedAccount == nil ? "Find workspaces" : "Connect")
+            Text("Connect")
         }
     }
 
@@ -136,7 +128,7 @@ struct FinallyServerConnectView: View {
                 && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !password.isEmpty
         }
-        return selectedProject != nil && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return selectedProject != nil
     }
 
     private var validatedURL: URL? {
@@ -172,13 +164,17 @@ struct FinallyServerConnectView: View {
                 )
                 guard !Task.isCancelled else { return }
                 guard !account.projects.isEmpty else {
-                    errorMessage = "This account has no workspaces you can edit."
+                    errorMessage = "This account has no server projects you can edit."
                     isWorking = false
                     return
                 }
                 authenticatedAccount = account
-                selectedProject = account.projects.count == 1 ? account.projects[0] : nil
-                isWorking = false
+                if account.projects.count == 1 {
+                    selectedProject = account.projects[0]
+                    saveConnection()
+                } else {
+                    isWorking = false
+                }
             } catch is CancellationError {
                 isWorking = false
             } catch {
@@ -196,7 +192,7 @@ struct FinallyServerConnectView: View {
         errorMessage = nil
         do {
             _ = try accountService(for: url).connect(
-                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                name: "Finally Server",
                 baseURL: url,
                 project: selectedProject,
                 account: account,
