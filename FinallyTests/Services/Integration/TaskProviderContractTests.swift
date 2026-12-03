@@ -151,7 +151,7 @@ final class TaskProviderContractTests: XCTestCase {
             workspaceName: "Personal",
             providerIdentity: .finallyServer
         )
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
         let task = TaskItem(externalTaskID: "local-draft", title: "Review proposal")
         task.providerWorkspaceId = workspace.workspaceId
         task.isDirty = true
@@ -289,11 +289,10 @@ final class TaskProviderContractTests: XCTestCase {
         )
         XCTAssertEqual(server.fieldSupport[.deadline], .lossless)
         XCTAssertEqual(server.fieldSupport[.reminders], .lossless)
+        XCTAssertEqual(server.fieldSupport[.project], .lossless)
+        XCTAssertTrue(server.capabilities.contains(.projects))
         guard case .lossy = server.fieldSupport[.state] else {
             return XCTFail("Finally Server records completion only, so state cannot claim a full round trip")
-        }
-        guard case .lossy = server.fieldSupport[.project] else {
-            return XCTFail("A Finally Server workspace pins one project, so project cannot claim a full round trip")
         }
     }
 
@@ -369,9 +368,7 @@ final class TaskProviderContractTests: XCTestCase {
         XCTAssertEqual(task.status, .done)
     }
 
-    /// A Finally Server workspace is exactly one server project, so a task moved to another
-    /// project has left this workspace and Finally drops the local record.
-    func testFinallyServerRemovesACleanTaskMovedToAnotherServerProject() async throws {
+    func testFinallyServerRemovesACleanTaskMovedOutOfEditableProjects() async throws {
         let api = MockFinallyServerAPIClient()
         api.tasks["55"] = FinallyServerTask(
             id: "55",
@@ -393,13 +390,60 @@ final class TaskProviderContractTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<TaskItem>()), 0)
     }
 
+    func testFinallyServerSyncsTasksAcrossProjectsAndMapsDefaultProjectToInbox() async throws {
+        let api = MockFinallyServerAPIClient()
+        api.projects = [
+            FinallyServerProject(id: 1, title: "Inbox", isDefault: true),
+            FinallyServerProject(id: 42, title: "Personal"),
+            FinallyServerProject(id: 99, title: "Work"),
+        ]
+        api.tasks["1"] = FinallyServerTask(id: "1", projectID: 1, title: "Captured thought", isCompleted: false, revision: 1)
+        api.tasks["2"] = FinallyServerTask(id: "2", projectID: 42, title: "Buy groceries", isCompleted: false, revision: 1)
+        let context = try makeInMemoryContext()
+        let workspace = makeServerWorkspace()
+        context.insert(workspace)
+        let adapter = FinallyServerTaskProviderAdapter(api: api)
+
+        try await adapter.synchronize(.full, workspace: workspace, store: context)
+
+        let storedProjects = try context.fetch(FetchDescriptor<ProjectItem>())
+            .sorted { $0.title < $1.title }
+        XCTAssertEqual(storedProjects.map(\.title), ["Personal", "Work"])
+        let storedTasks = try context.fetch(FetchDescriptor<TaskItem>())
+            .sorted { $0.externalTaskID < $1.externalTaskID }
+        XCTAssertEqual(storedTasks.map(\.title), ["Captured thought", "Buy groceries"])
+        XCTAssertNil(storedTasks[0].project)
+        XCTAssertEqual(storedTasks[1].project?.externalProjectID, "42")
+
+        let work = try XCTUnwrap(storedProjects.first { $0.externalProjectID == "99" })
+        storedTasks[1].project = work
+        storedTasks[1].isDirty = true
+        try await adapter.synchronize(.push, workspace: workspace, store: context)
+        XCTAssertEqual(api.tasks["2"]?.projectID, 99)
+        XCTAssertEqual(api.mutations.last?.changedFields, ["project_id"])
+
+        storedTasks[1].project = nil
+        storedTasks[1].isDirty = true
+        try await adapter.synchronize(.push, workspace: workspace, store: context)
+        XCTAssertEqual(api.tasks["2"]?.projectID, 1)
+        XCTAssertNil(storedTasks[1].project)
+
+        api.projects = [
+            FinallyServerProject(id: 1, title: "Inbox", isDefault: true),
+            FinallyServerProject(id: 42, title: "Personal"),
+            FinallyServerProject(id: 99, title: "Client Work"),
+        ]
+        try await adapter.synchronize(.full, workspace: workspace, store: context)
+        XCTAssertEqual(work.title, "Client Work")
+    }
+
     private func makeServerWorkspace() -> UserSession {
         let workspace = UserSession(
             workspaceId: "server-workspace",
             workspaceName: "Personal Server",
             providerIdentity: .finallyServer
         )
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
         return workspace
     }
 
@@ -417,7 +461,7 @@ final class TaskProviderContractTests: XCTestCase {
             workspaceName: "Personal",
             providerIdentity: .finallyServer
         )
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
         let task = TaskItem(externalTaskID: UUID().uuidString, title: "Plan launch")
         task.providerWorkspaceId = workspace.workspaceId
         task.tags = ["Launch"]
@@ -559,7 +603,7 @@ final class TaskProviderContractTests: XCTestCase {
             providerIdentity: .finallyServer
         )
         session.serverBaseURL = "https://tasks.example.com"
-        session.serverProjectID = 42
+        session.serverDefaultProjectID = 1
         context.insert(session)
         let task = TaskItem(externalTaskID: UUID().uuidString, title: "Review proposal")
         task.providerWorkspaceId = session.workspaceId

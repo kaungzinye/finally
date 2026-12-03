@@ -2,7 +2,7 @@ import Foundation
 
 struct FinallyServerWorkspaceConfiguration: Codable {
     var baseURL: String?
-    var projectID: Int64?
+    var defaultProjectID: Int64?
 }
 
 extension UserSession {
@@ -30,11 +30,11 @@ extension UserSession {
         }
     }
 
-    var serverProjectID: Int64? {
-        get { finallyServerConfiguration.projectID }
+    var serverDefaultProjectID: Int64? {
+        get { finallyServerConfiguration.defaultProjectID }
         set {
             var configuration = finallyServerConfiguration
-            configuration.projectID = newValue
+            configuration.defaultProjectID = newValue
             finallyServerConfiguration = configuration
         }
     }

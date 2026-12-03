@@ -47,6 +47,7 @@ struct FinallyServerTaskMutation: Codable, Equatable, Sendable {
     let scheduledDay: Date?
     let deadline: Date?
     let priority: TaskPriority?
+    let projectID: Int64?
 
     init(
         title: String,
@@ -55,7 +56,8 @@ struct FinallyServerTaskMutation: Codable, Equatable, Sendable {
         deadline: Date? = nil,
         priority: TaskPriority? = nil,
         deadlineHasTime: Bool = false,
-        reminders: [TaskReminder] = []
+        reminders: [TaskReminder] = [],
+        projectID: Int64? = nil
     ) {
         self.deadlineHasTime = deadlineHasTime
         self.reminders = reminders
@@ -64,6 +66,7 @@ struct FinallyServerTaskMutation: Codable, Equatable, Sendable {
         self.scheduledDay = scheduledDay
         self.deadline = deadline
         self.priority = priority
+        self.projectID = projectID
     }
 }
 
@@ -80,14 +83,12 @@ struct FinallyServerDailyFocusPick: Codable, Equatable, Sendable {
 }
 
 struct FinallyServerDailyFocus: Codable, Equatable, Sendable {
-    let projectID: Int64
     let day: String
     let picks: [FinallyServerDailyFocusPick]
     let isConfirmed: Bool
     let focusLimit: Int
 
     enum CodingKeys: String, CodingKey {
-        case projectID = "project_id"
         case day
         case picks
         case isConfirmed = "confirmed"
@@ -104,6 +105,19 @@ struct FinallyServerDailyFocusMutation: Equatable, Sendable {
 struct FinallyServerProject: Identifiable, Hashable, Sendable, Decodable {
     let id: Int64
     let title: String
+    let isDefault: Bool
+
+    init(id: Int64, title: String, isDefault: Bool = false) {
+        self.id = id
+        self.title = title
+        self.isDefault = isDefault
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case isDefault = "is_default"
+    }
 }
 
 enum FinallyServerClientError: Error, LocalizedError {
@@ -120,7 +134,7 @@ enum FinallyServerClientError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidConfiguration:
-            return "Enter a valid HTTPS server address and select a workspace."
+            return "Enter a valid HTTPS server address."
         case .invalidResponse:
             return "Finally Server returned an unreadable response."
         case .invalidCredentials:
@@ -128,7 +142,7 @@ enum FinallyServerClientError: Error, LocalizedError {
         case .unauthorized:
             return "Your Finally Server connection has expired. Reconnect it in Settings."
         case .forbidden:
-            return "This account cannot edit the selected Finally Server project."
+            return "This account does not have permission to edit this on Finally Server."
         case .notFound:
             return "This server task is unavailable. Review your saved phone edit."
         case let .duplicateLocalTaskIdentity(taskID):
@@ -144,16 +158,15 @@ enum FinallyServerClientError: Error, LocalizedError {
 protocol FinallyServerAPIClient: AnyObject {
     func login(username: String, password: String) async throws -> String
     func listProjects() async throws -> [FinallyServerProject]
-    func listTasks(projectID: Int64) async throws -> [FinallyServerTask]
+    func listTasks() async throws -> [FinallyServerTask]
     func createTask(projectID: Int64, mutation: FinallyServerTaskMutation) async throws -> FinallyServerTask
     func readTask(id: String) async throws -> FinallyServerTask
     func updateTask(id: String, mutation: FinallyServerTaskMutation) async throws -> FinallyServerTask
     func completeTask(id: String, revision: Int64) async throws -> FinallyServerTask
     func deleteTask(id: String, revision: Int64) async throws
-    /// The Daily Focus stored for one project and day, or nil when the server holds none.
-    func readDailyFocus(projectID: Int64, day: String) async throws -> FinallyServerDailyFocus?
+    /// The Daily Focus stored for one day, or nil when the server holds none.
+    func readDailyFocus(day: String) async throws -> FinallyServerDailyFocus?
     func writeDailyFocus(
-        projectID: Int64,
         day: String,
         mutation: FinallyServerDailyFocusMutation
     ) async throws -> FinallyServerDailyFocus
@@ -270,12 +283,12 @@ final class URLSessionFinallyServerAPIClient: FinallyServerAPIClient {
         try await send(path: "projects", method: "GET")
     }
 
-    func listTasks(projectID: Int64) async throws -> [FinallyServerTask] {
+    func listTasks() async throws -> [FinallyServerTask] {
         var page = 1
         var tasks: [FinallyServerTask] = []
         repeat {
             let response: PaginatedTasksResponse = try await send(
-                path: "projects/\(projectID)/tasks",
+                path: "tasks",
                 method: "GET",
                 queryItems: [
                     URLQueryItem(name: "page", value: String(page)),
@@ -324,21 +337,20 @@ final class URLSessionFinallyServerAPIClient: FinallyServerAPIClient {
         let _: EmptyResponse = try await send(path: "tasks/\(id)", method: "DELETE", queryItems: [URLQueryItem(name: "base_revision", value: String(revision)), URLQueryItem(name: "client", value: "phone")])
     }
 
-    func readDailyFocus(projectID: Int64, day: String) async throws -> FinallyServerDailyFocus? {
+    func readDailyFocus(day: String) async throws -> FinallyServerDailyFocus? {
         do {
-            return try await send(path: "projects/\(projectID)/daily-focus/\(day)", method: "GET")
+            return try await send(path: "daily-focus/\(day)", method: "GET")
         } catch FinallyServerClientError.notFound {
             return nil
         }
     }
 
     func writeDailyFocus(
-        projectID: Int64,
         day: String,
         mutation: FinallyServerDailyFocusMutation
     ) async throws -> FinallyServerDailyFocus {
         try await send(
-            path: "projects/\(projectID)/daily-focus/\(day)",
+            path: "daily-focus/\(day)",
             method: "PUT",
             body: [
                 "picks": mutation.picks,
@@ -349,7 +361,7 @@ final class URLSessionFinallyServerAPIClient: FinallyServerAPIClient {
     }
 
     private func taskBody(_ mutation: FinallyServerTaskMutation) -> [String: any Encodable] {
-        return [
+        var body: [String: any Encodable] = [
             "title": mutation.title,
             "done": mutation.isCompleted,
             "start_date": mutation.scheduledDay.map { FinallyServerTimestamp.string(from: $0) } as String?,
@@ -358,6 +370,10 @@ final class URLSessionFinallyServerAPIClient: FinallyServerAPIClient {
             "deadline_has_time": mutation.deadlineHasTime,
             "reminder_rules": mutation.reminders.map(FinallyServerReminderRule.init),
         ]
+        if let projectID = mutation.projectID {
+            body["project_id"] = projectID
+        }
+        return body
     }
 
     private func providerPriority(_ priority: TaskPriority?) -> Int64 {

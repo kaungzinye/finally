@@ -7,12 +7,9 @@ struct FinallyServerConnectView: View {
     @Environment(\.modelContext) private var modelContext
 
     @FocusState private var passwordIsFocused: Bool
-    @State private var name = "Finally Server"
     @State private var address = ""
     @State private var username = ""
     @State private var password = ""
-    @State private var authenticatedAccount: FinallyServerAuthenticatedAccount?
-    @State private var selectedProject: FinallyServerProject?
     @State private var isWorking = false
     @State private var errorMessage: String?
     @State private var connectionTask: Task<Void, Never>?
@@ -21,33 +18,15 @@ struct FinallyServerConnectView: View {
         Form {
             Group {
                 Section {
-                    TextField("Workspace name", text: $name)
-                        .textContentType(.organizationName)
-                        .accessibilityIdentifier("server-workspace-name")
-                        .disabled(isWorking)
                     TextField("https://tasks.example.com", text: $address)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .accessibilityIdentifier("server-address")
-                        .disabled(isWorking || authenticatedAccount != nil)
+                        .disabled(isWorking)
                 } header: {
                     SectionLabel("Server")
-                }
-
-                if let account = authenticatedAccount {
-                    Section {
-                        ForEach(account.projects) { project in
-                            CheckRow(isSelected: selectedProject == project, action: { selectedProject = project }) {
-                                Text(project.title)
-                            }
-                            .disabled(isWorking)
-                        }
-                    } header: {
-                        SectionLabel("Workspace")
-                    }
-                    .accessibilityIdentifier("server-workspace-picker")
                 }
 
                 Section {
@@ -56,25 +35,14 @@ struct FinallyServerConnectView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("server-username")
-                        .disabled(isWorking || authenticatedAccount != nil)
+                        .disabled(isWorking)
                     SecureField("Password", text: $password)
                         .textContentType(.password)
                         .accessibilityIdentifier("server-password")
                         .focused($passwordIsFocused)
                         .submitLabel(.done)
                         .onSubmit { passwordIsFocused = false }
-                        .disabled(isWorking || authenticatedAccount != nil)
-
-                    if authenticatedAccount != nil {
-                        Button("Use a different account") {
-                            authenticatedAccount = nil
-                            selectedProject = nil
-                            password = ""
-                            errorMessage = nil
-                        }
-                        .foregroundStyle(Palette.ink)
                         .disabled(isWorking)
-                    }
                 } header: {
                     SectionLabel("Account")
                 }
@@ -90,11 +58,11 @@ struct FinallyServerConnectView: View {
             }
 
             Section {
-                Button(action: primaryAction) {
+                Button(action: connect) {
                     primaryLabel
                 }
                 .buttonStyle(.ink)
-                .disabled(!canContinue || isWorking)
+                .disabled(!canConnect || isWorking)
                 .accessibilityIdentifier("server-connect-action")
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
@@ -110,11 +78,6 @@ struct FinallyServerConnectView: View {
             connectionTask?.cancel()
             isWorking = false
         }
-        .onChange(of: selectedProject) { _, project in
-            if name == "Finally Server", let project {
-                name = project.title
-            }
-        }
     }
 
     @ViewBuilder
@@ -123,20 +86,17 @@ struct FinallyServerConnectView: View {
             HStack {
                 ProgressView()
                     .tint(Palette.onInk)
-                Text(authenticatedAccount == nil ? "Finding workspaces…" : "Connecting…")
+                Text("Connecting…")
             }
         } else {
-            Text(authenticatedAccount == nil ? "Find workspaces" : "Connect")
+            Text("Connect")
         }
     }
 
-    private var canContinue: Bool {
-        if authenticatedAccount == nil {
-            return validatedURL != nil
-                && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !password.isEmpty
-        }
-        return selectedProject != nil && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var canConnect: Bool {
+        validatedURL != nil
+            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !password.isEmpty
     }
 
     private var validatedURL: URL? {
@@ -150,64 +110,30 @@ struct FinallyServerConnectView: View {
         return url
     }
 
-    private func primaryAction() {
-        if authenticatedAccount == nil {
-            authenticate()
-        } else {
-            saveConnection()
-        }
-    }
-
-    private func authenticate() {
+    private func connect() {
         guard let url = validatedURL else { return }
         isWorking = true
         errorMessage = nil
         connectionTask?.cancel()
         connectionTask = Task {
             do {
-                let account = try await accountService(for: url).authenticate(
+                _ = try await accountService(for: url).connect(
+                    name: "Finally Server",
                     baseURL: url,
                     username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-                    password: password
+                    password: password,
+                    store: modelContext
                 )
                 guard !Task.isCancelled else { return }
-                guard !account.projects.isEmpty else {
-                    errorMessage = "This account has no workspaces you can edit."
-                    isWorking = false
-                    return
-                }
-                authenticatedAccount = account
-                selectedProject = account.projects.count == 1 ? account.projects[0] : nil
                 isWorking = false
+                onConnected()
+                dismiss()
             } catch is CancellationError {
                 isWorking = false
             } catch {
                 errorMessage = error.localizedDescription
                 isWorking = false
             }
-        }
-    }
-
-    private func saveConnection() {
-        guard let url = validatedURL,
-              let account = authenticatedAccount,
-              let selectedProject else { return }
-        isWorking = true
-        errorMessage = nil
-        do {
-            _ = try accountService(for: url).connect(
-                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                baseURL: url,
-                project: selectedProject,
-                account: account,
-                store: modelContext
-            )
-            isWorking = false
-            onConnected()
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
-            isWorking = false
         }
     }
 

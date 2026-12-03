@@ -69,6 +69,7 @@ final class TodayListController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = UIColor(Palette.paper)
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: makeLayout())
         // The collection view fills the controller's view and follows its size.
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]

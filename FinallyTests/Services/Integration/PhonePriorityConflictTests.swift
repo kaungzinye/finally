@@ -8,18 +8,22 @@ final class PhonePriorityConflictTests: XCTestCase {
         let container = try ModelContainer(for: Schema([TaskItem.self, ProjectItem.self, UserSession.self, DailyFocus.self]), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let workspace = UserSession(workspaceId: "server", workspaceName: "Personal", providerIdentity: .finallyServer)
-        workspace.serverProjectID = 42
+        workspace.serverDefaultProjectID = 1
+        let project = ProjectItem(externalProjectID: "42", title: "Personal")
+        project.providerWorkspaceId = workspace.workspaceId
         let api = MockFinallyServerAPIClient()
         let remote = FinallyServerTask(id: "1", projectID: 42, title: "Proposal", isCompleted: false, deadline: Date(timeIntervalSince1970: 2_000_000_000), revision: 7)
         api.tasks[remote.id] = remote
         let task = TaskItem(externalTaskID: remote.id, title: remote.title)
         task.providerWorkspaceId = workspace.workspaceId
+        task.project = project
         task.deadline = remote.deadline
         task.deadlineHasTime = true
         task.serverRevision = remote.revision
         task.serverSnapshotJSON = remote.mutation.json
         task.lastSyncedAt = Date()
         context.insert(workspace)
+        context.insert(project)
         context.insert(task)
         try context.save()
         return (container, context, workspace, api, task)
@@ -161,7 +165,7 @@ final class PhonePriorityConflictTests: XCTestCase {
     }
 
     private func syncedTask(_ id: String, title: String, api: MockFinallyServerAPIClient, workspace: UserSession, context: ModelContext) throws -> TaskItem {
-        let remote = FinallyServerTask(id: id, projectID: 42, title: title, isCompleted: false, revision: 3)
+        let remote = FinallyServerTask(id: id, projectID: 1, title: title, isCompleted: false, revision: 3)
         api.tasks[id] = remote
         let task = TaskItem(externalTaskID: id, title: title)
         task.providerWorkspaceId = workspace.workspaceId

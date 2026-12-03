@@ -13,6 +13,7 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
         .updateTasks,
         .completeTasks,
         .deleteTasks,
+        .projects,
     ]
     static let canonicalFieldSupport: [CanonicalTaskField: TaskProviderFieldSupport] = [
         .title: .lossless,
@@ -23,9 +24,7 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
         .state: .lossy(
             reason: "Finally Server records completion only, so In progress stays on this device."
         ),
-        .project: .lossy(
-            reason: "A Finally Server workspace is one server project, so the project follows the workspace."
-        ),
+        .project: .lossless,
         .labels: .unsupported(reason: "Finally Server does not expose labels."),
         .priority: .lossless,
         .subtasks: .unsupported(reason: "Finally Server does not expose parent relationships."),
@@ -54,34 +53,34 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
         store: ModelContext
     ) async throws {
         guard let workspace else { throw TaskProviderAdapterError.workspaceRequired }
-        guard workspace.providerIdentity == .finallyServer,
-              let projectID = workspace.serverProjectID else {
+        guard workspace.providerIdentity == .finallyServer else {
             throw FinallyServerClientError.invalidResponse
         }
 
         var awaitingDecision: [FinallyServerClientError] = []
         switch intent {
         case .push:
-            awaitingDecision = try await pushChanges(workspaceID: workspace.workspaceId, projectID: projectID, store: store)
+            awaitingDecision = try await pushChanges(workspace: workspace, store: store)
         case .launch, .incremental:
-            awaitingDecision = try await pushChanges(workspaceID: workspace.workspaceId, projectID: projectID, store: store)
-            try await pullTasks(workspaceID: workspace.workspaceId, projectID: projectID, store: store)
+            awaitingDecision = try await pushChanges(workspace: workspace, store: store)
+            try await pullWorkspace(workspace: workspace, store: store)
         case .full:
-            try await pullTasks(workspaceID: workspace.workspaceId, projectID: projectID, store: store)
+            try await pullWorkspace(workspace: workspace, store: store)
         }
         if let first = awaitingDecision.first { throw first }
     }
 
     /// Pushes every dirty task of the workspace. A task that holds a conflict or has left the
     /// server waits for the user's decision while the rest keep syncing. Returns those tasks' errors.
-    private func pushChanges(workspaceID: String, projectID: Int64, store: ModelContext) async throws -> [FinallyServerClientError] {
+    private func pushChanges(workspace: UserSession, store: ModelContext) async throws -> [FinallyServerClientError] {
+        let workspaceID = workspace.workspaceId
         let tasks = try store.fetch(FetchDescriptor<TaskItem>()).filter {
             $0.providerWorkspaceId == workspaceID && $0.isDirty
         }
         var awaitingDecision: [FinallyServerClientError] = []
         for task in tasks {
             do {
-                try await push(task, workspaceID: workspaceID, projectID: projectID, store: store)
+                try await push(task, workspace: workspace, store: store)
             } catch let error as FinallyServerClientError {
                 switch error {
                 case .conflict, .notFound: awaitingDecision.append(error)
@@ -92,7 +91,7 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
         return awaitingDecision
     }
 
-    private func push(_ task: TaskItem, workspaceID: String, projectID: Int64, store: ModelContext) async throws {
+    private func push(_ task: TaskItem, workspace: UserSession, store: ModelContext) async throws {
         if task.serverTaskMissing { throw FinallyServerClientError.notFound }
         if task.serverConflictJSON != nil {
             do {
@@ -124,8 +123,12 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
             try store.save()
             return
         }
+        if task.project == nil && workspace.serverDefaultProjectID == nil {
+            _ = try await syncProjects(workspace: workspace, store: store)
+        }
+        let defaultProjectID = workspace.serverDefaultProjectID
         let outgoingStatus = task.status
-        let outgoing = task.serverMutation
+        let outgoing = task.serverMutation(defaultProjectID: defaultProjectID)
         var mutation = outgoing
         mutation.baseRevision = task.serverRevision
         if let baseline = task.acceptedServerMutation {
@@ -141,20 +144,28 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
         do {
             let remote: FinallyServerTask
             if task.lastSyncedAt == nil {
-                remote = try await api.createTask(projectID: projectID, mutation: mutation)
+                guard let targetProjectID = task.serverProjectID(defaultProjectID: defaultProjectID) else {
+                    throw FinallyServerClientError.invalidConfiguration
+                }
+                remote = try await api.createTask(projectID: targetProjectID, mutation: mutation)
                 try task.replaceExternalTaskID(with: remote.id, in: store)
             } else {
                 remote = try await api.updateTask(id: task.externalTaskID, mutation: mutation)
             }
-            let editsDuringPush = task.serverMutation
+            let editsDuringPush = task.serverMutation(defaultProjectID: defaultProjectID)
             let statusDuringPush = task.status
             let completedAtDuringPush = task.completedAt
-            try apply(remote, to: task, workspaceID: workspaceID, store: store)
-            let acknowledged = task.serverMutation
-            task.applyServerMutation(editsDuringPush, fields: editsDuringPush.differences(from: outgoing))
+            try apply(remote, to: task, workspace: workspace, store: store)
+            let acknowledged = task.serverMutation(defaultProjectID: defaultProjectID)
+            task.applyServerMutation(
+                editsDuringPush,
+                fields: editsDuringPush.differences(from: outgoing),
+                defaultProjectID: defaultProjectID,
+                in: store
+            )
             if statusDuringPush != outgoingStatus { task.status = statusDuringPush }
             if task.status == .done, statusDuringPush == .done { task.completedAt = completedAtDuringPush }
-            task.isDirty = !task.serverMutation.differences(from: acknowledged).isEmpty || task.isDeleted
+            task.isDirty = !task.serverMutation(defaultProjectID: defaultProjectID).differences(from: acknowledged).isEmpty || task.isDeleted
             task.lastSyncedAt = Date()
             try store.save()
         } catch FinallyServerClientError.notFound {
@@ -174,7 +185,41 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
         task.serverRevision = current.revision
     }
 
-    private func pullTasks(workspaceID: String, projectID: Int64, store: ModelContext) async throws {
+    private func syncProjects(workspace: UserSession, store: ModelContext) async throws -> [String: ProjectItem] {
+        let workspaceID = workspace.workspaceId
+        let remoteProjects = try await api.listProjects()
+        workspace.serverDefaultProjectID = remoteProjects.first(where: \.isDefault)?.id
+        let categoryProjects = remoteProjects.filter { !$0.isDefault }
+        let localProjects = try store.fetch(FetchDescriptor<ProjectItem>()).filter {
+            $0.providerWorkspaceId == workspaceID
+        }
+        var projectsByExternalID: [String: ProjectItem] = [:]
+        for project in localProjects {
+            projectsByExternalID[project.externalProjectID] = project
+        }
+        let remoteProjectIDs = Set(categoryProjects.map { String($0.id) })
+        for remote in categoryProjects {
+            let externalID = String(remote.id)
+            if let existing = projectsByExternalID[externalID] {
+                existing.title = remote.title
+                existing.lastSyncedAt = Date()
+            } else {
+                let project = ProjectItem(externalProjectID: externalID, title: remote.title)
+                project.providerWorkspaceId = workspaceID
+                project.lastSyncedAt = Date()
+                store.insert(project)
+                projectsByExternalID[externalID] = project
+            }
+        }
+        for project in localProjects where !remoteProjectIDs.contains(project.externalProjectID) {
+            projectsByExternalID.removeValue(forKey: project.externalProjectID)
+            store.delete(project)
+        }
+        return projectsByExternalID
+    }
+
+    private func pullWorkspace(workspace: UserSession, store: ModelContext) async throws {
+        let workspaceID = workspace.workspaceId
         let localTasks = try store.fetch(FetchDescriptor<TaskItem>()).filter {
             $0.providerWorkspaceId == workspaceID
         }
@@ -184,7 +229,8 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
                 throw FinallyServerClientError.duplicateLocalTaskIdentity(task.externalTaskID)
             }
         }
-        let remoteTasks = try await api.listTasks(projectID: projectID)
+        let projectsByExternalID = try await syncProjects(workspace: workspace, store: store)
+        let remoteTasks = try await api.listTasks()
         let remoteTaskIDs = Set(remoteTasks.map(\.id))
         for remote in remoteTasks {
             let task: TaskItem
@@ -199,15 +245,12 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
             try apply(
                 remote,
                 to: task,
-                workspaceID: workspaceID,
-                store: store
+                workspace: workspace,
+                store: store,
+                projectsByExternalID: projectsByExternalID
             )
             task.lastSyncedAt = Date()
         }
-        // A Finally Server provider workspace is exactly one server project. A synced task the
-        // project no longer lists has left this workspace, whether it was deleted on the server
-        // or moved to another project, and Finally never copies tasks across workspaces. Either
-        // way the local record goes. Local-only drafts and dirty edits are held back above.
         for task in localTasks where
             task.lastSyncedAt != nil &&
             !task.isDirty &&
@@ -221,8 +264,9 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
     private func apply(
         _ remote: FinallyServerTask,
         to task: TaskItem,
-        workspaceID: String,
-        store: ModelContext
+        workspace: UserSession,
+        store: ModelContext,
+        projectsByExternalID: [String: ProjectItem]? = nil
     ) throws {
         task.title = remote.title
         task.status = canonicalStatus(remoteIsCompleted: remote.isCompleted, local: task.status)
@@ -232,15 +276,36 @@ final class FinallyServerTaskProviderAdapter: TaskProviderAdapter {
         task.deadlineHasTime = remote.deadlineHasTime
         task.taskReminders = remote.reminders
         task.priority = remote.priority
+        task.project = try resolveProject(
+            for: remote.projectID,
+            workspace: workspace,
+            store: store,
+            projectsByExternalID: projectsByExternalID
+        )
         task.serverRevision = remote.revision
-        task.serverSnapshotJSON = task.serverMutation.json
+        task.serverSnapshotJSON = task.serverMutation(defaultProjectID: workspace.serverDefaultProjectID).json
         task.serverConflictJSON = nil
         task.serverConflictFields = []
-        let remoteProjectID = String(remote.projectID)
+    }
+
+    private func resolveProject(
+        for remoteProjectID: Int64,
+        workspace: UserSession,
+        store: ModelContext,
+        projectsByExternalID: [String: ProjectItem]?
+    ) throws -> ProjectItem? {
+        if remoteProjectID == workspace.serverDefaultProjectID {
+            return nil
+        }
+        let externalID = String(remoteProjectID)
+        if let projectsByExternalID {
+            return projectsByExternalID[externalID]
+        }
+        let workspaceID = workspace.workspaceId
         let descriptor = FetchDescriptor<ProjectItem>(predicate: #Predicate<ProjectItem> { project in
-            project.externalProjectID == remoteProjectID && project.providerWorkspaceId == workspaceID
+            project.externalProjectID == externalID && project.providerWorkspaceId == workspaceID
         })
-        task.project = try store.fetch(descriptor).first
+        return try store.fetch(descriptor).first
     }
 
     /// Finally Server records completion only. A task the user marked In progress stays In

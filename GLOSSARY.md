@@ -44,7 +44,7 @@ _Avoid_: recurring task
 
 **Notion provider**: The adapter for Notion mode, where tasks remain authoritative in Notion.
 
-**Provider workspace**: One independently synchronized task collection. Tasks do not copy automatically between provider workspaces.
+**Provider workspace**: One independently synchronized task collection. Tasks do not copy automatically between provider workspaces. In Server mode, one Finally Server account is one provider workspace.
 _Avoid_: workspace (bare), session
 
 **Notion surface**: A Notion database kept in two-way sync with a server workspace so its tasks can be seen and edited on desktop. The server stays authoritative, and Notion edits enter as patches under the same conflict rules as any other client.
@@ -102,7 +102,7 @@ Continuous work toward a distant deadline gets its notifications from work sessi
 
 ### Views
 
-**Inbox**: The virtual view of tasks that belong to no project. Capture lands there when the user names no project, and the user sorts it later.
+**Inbox**: The virtual view of tasks that belong to no project. Capture lands there when the user names no project, and the user sorts it later. In Server mode, the account's default project on Finally Server maps to Inbox.
 
 **Tasks**: The tab holding every task in the workspace: Inbox first, then each project limited to its nearest few tasks, with an Unscheduled filter, search, sort, and a switch between list and Board.
 _Avoid_: Browse, explore
